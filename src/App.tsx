@@ -77,7 +77,27 @@ async function copyTextSafely(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}   } catch {
+    return false;
+  }
 }
+
+// <<< እዚህ ጋር አስገባ >>>
+function normalizeEthiopianPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('251') && digits.length === 12) return `+${digits}`;
+  if ((digits.startsWith('09') || digits.startsWith('07')) && digits.length === 10) {
+    return `+251${digits.slice(1)}`;
+  }
+  if ((digits.startsWith('9') || digits.startsWith('7')) && digits.length === 9) {
+    return `+251${digits}`;
+  }
+  return raw.trim().startsWith('+') ? raw.trim() : `+${digits}`;
+}
+// <<< እዚህ ድረስ >>>
+
+interface VipPackage {
+    
 interface VipPackage {
   level: number;
   name: string;
