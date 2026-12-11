@@ -465,9 +465,9 @@ export default function App() {
       setToast('Internet connection required to send OTP');
       return;
     }
-    const cleanPhone = phoneInput.trim();
-    if (!cleanPhone) {
-      setToast('Enter your phone number');
+    const formattedPhone = normalizeEthiopianPhone(phoneInput);
+    if (formattedPhone.length < 12) {
+      setToast('Enter a valid Ethiopian phone number (e.g. 09xxxxxxxx)');
       return;
     }
     if (!supabase) {
@@ -476,12 +476,12 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const { error } = await supabase.auth.signInWithOtp({ phone: cleanPhone });
+      const { error } = await supabase.auth.signInWithOtp({ phone: formattedPhone });
       if (error) {
         setToast(error.message);
       } else {
         setOtpCooldown(60);
-        setToast('OTP verification code sent');
+        setToast(`SMS OTP sent to ${formattedPhone}`);
       }
     } finally {
       setLoading(false);
@@ -498,39 +498,59 @@ export default function App() {
       setToast('Database connection unavailable');
       return;
     }
-    const cleanPhone = phoneInput.trim();
-    if (!cleanPhone || !passwordInput.trim()) {
+    const formattedPhone = normalizeEthiopianPhone(phoneInput);
+    if (!phoneInput.trim() || !passwordInput.trim()) {
       setToast('Enter phone number and password');
       return;
     }
     setLoading(true);
     try {
       if (authMode === 'register') {
-        const { data, error } = await supabase.auth.signUp({
-          phone: cleanPhone,
-          password: passwordInput,
-          options: {
-            data: {
-              full_name: nameInput.trim(),
-              invite_code: inviteCodeInput.trim(),
-            },
-          },
-        });
-        if (error) {
-          setToast(error.message);
+        if (!nameInput.trim()) {
+          setToast('Enter your full name');
           return;
         }
-        if (data.user) {
-          setUserId(data.user.id);
-          setUserPhone(cleanPhone);
-          await loadUserWorkspace(data.user.id, cleanPhone);
-          setToast('Account created');
-        } else {
-          setToast('Verify OTP sent to your phone');
+        if (passwordInput.length < 6) {
+          setToast('Password must be at least 6 characters');
+          return;
+        }
+        if (!otpInput.trim() || otpInput.trim().length < 4) {
+          setToast('Click Send OTP and enter the SMS OTP code first');
+          return;
+        }
+
+        const { data: verifyData, error: verifyError } = await supabase.auth.verifyOtp({
+          phone: formattedPhone,
+          token: otpInput.trim(),
+          type: 'sms',
+        });
+        if (verifyError) {
+          setToast(verifyError.message);
+          return;
+        }
+
+        const { error: updateError } = await supabase.auth.updateUser({
+          password: passwordInput,
+          data: {
+            full_name: nameInput.trim(),
+            phone: formattedPhone,
+            invite_code: inviteCodeInput.trim() || null,
+          },
+        });
+        if (updateError) {
+          setToast(updateError.message);
+          return;
+        }
+
+        if (verifyData?.user) {
+          setUserId(verifyData.user.id);
+          setUserPhone(formattedPhone);
+          await loadUserWorkspace(verifyData.user.id, formattedPhone);
+          setToast('Account verified and created!');
         }
       } else if (authMode === 'login') {
         const { data, error } = await supabase.auth.signInWithPassword({
-          phone: cleanPhone,
+          phone: formattedPhone,
           password: passwordInput,
         });
         if (error) {
@@ -539,8 +559,8 @@ export default function App() {
         }
         if (data.user) {
           setUserId(data.user.id);
-          setUserPhone(cleanPhone);
-          await loadUserWorkspace(data.user.id, cleanPhone);
+          setUserPhone(formattedPhone);
+          await loadUserWorkspace(data.user.id, formattedPhone);
           setToast('Signed in');
         }
       } else {
@@ -549,7 +569,7 @@ export default function App() {
           return;
         }
         const { error } = await supabase.auth.verifyOtp({
-          phone: cleanPhone,
+          phone: formattedPhone,
           token: otpInput.trim(),
           type: 'sms',
         });
@@ -565,6 +585,7 @@ export default function App() {
       setLoading(false);
     }
   };
+  
                  const handleDailyCheckIn = async () => {
     if (!isOnline) {
       setToast('Internet required for daily check-in');
