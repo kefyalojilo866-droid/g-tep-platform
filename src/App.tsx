@@ -77,12 +77,7 @@ async function copyTextSafely(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}   } catch {
-    return false;
   }
-}
-
-// <<< እዚህ ጋር አስገባ >>>
 function normalizeEthiopianPhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
   if (digits.startsWith('251') && digits.length === 12) return `+${digits}`;
