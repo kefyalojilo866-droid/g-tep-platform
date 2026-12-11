@@ -89,9 +89,6 @@ function normalizeEthiopianPhone(raw: string): string {
   }
   return raw.trim().startsWith('+') ? raw.trim() : `+${digits}`;
 }
-// <<< እዚህ ድረስ >>>
-
-interface VipPackage {
     
 interface VipPackage {
   level: number;
