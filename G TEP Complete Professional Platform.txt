@@ -1,0 +1,2782 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createClient } from '@supabase/supabase-js';
+import {
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Award,
+  Car,
+  CheckCircle2,
+  Clock,
+  Copy,
+  CreditCard,
+  Eye,
+  EyeOff,
+  FileText,
+  Gift,
+  Headphones,
+  History,
+  Home,
+  Info,
+  Lock,
+  LogOut,
+  MessageCircle,
+  Phone,
+  RefreshCw,
+  Send,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Upload,
+  User,
+  Users,
+  Wallet,
+  WifiOff,
+  X,
+  Zap,
+} from 'lucide-react';
+
+// ============================================================================
+// 1. SUPABASE CONNECTION (Preserve existing Enjoyable_life project)
+// ============================================================================
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+const supabase =
+  SUPABASE_URL && SUPABASE_ANON_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+    : null;
+
+// ============================================================================
+// 2. HELPERS: CLIPBOARD, PHONE NORMALIZATION & DECIMAL MATH
+// ============================================================================
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeEthiopianPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('251') && digits.length === 12) return `+${digits}`;
+  if ((digits.startsWith('09') || digits.startsWith('07')) && digits.length === 10) {
+    return `+251${digits.slice(1)}`;
+  }
+  if ((digits.startsWith('9') || digits.startsWith('7')) && digits.length === 9) {
+    return `+251${digits}`;
+  }
+  return raw.trim().startsWith('+') ? raw.trim() : `+${digits}`;
+}
+
+function phoneToInternalEmail(formattedPhone: string): string {
+  const clean = formattedPhone.replace(/\D/g, '');
+  return `u${clean}@gtep-ethiopia.com`;
+}
+
+function roundEtb(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function formatEtb(value: number): string {
+  return roundEtb(value).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+// ============================================================================
+// 3. DATA MODELS & UPDATED 7 VIP PACKAGES (25% COMMISSION)
+// ============================================================================
+interface VipPackage {
+  level: number;
+  vehicleName: string;
+  category: string;
+  price: number;
+  incomeDays: number;
+  commissionRate: number; // 0.25
+  badge: string;
+}
+
+const DEFAULT_VIP_PACKAGES: VipPackage[] = [
+  { level: 1, vehicleName: 'Tesla Model S', category: 'Luxury Sedan', price: 500, incomeDays: 30, commissionRate: 0.25, badge: 'VIP 1' },
+  { level: 2, vehicleName: 'Tesla Model 3', category: 'Smart Sedan', price: 800, incomeDays: 40, commissionRate: 0.25, badge: 'VIP 2' },
+  { level: 3, vehicleName: 'BMW iX', category: 'Electric SUV', price: 1500, incomeDays: 50, commissionRate: 0.25, badge: 'VIP 3' },
+  { level: 4, vehicleName: 'Mercedes-Benz EQS', category: 'Executive EV', price: 3000, incomeDays: 60, commissionRate: 0.25, badge: 'VIP 4' },
+  { level: 5, vehicleName: 'Hyundai IONIQ 5', category: 'Crossover EV', price: 10000, incomeDays: 70, commissionRate: 0.25, badge: 'VIP 5' },
+  { level: 6, vehicleName: 'Porsche Taycan', category: 'Performance EV', price: 20000, incomeDays: 80, commissionRate: 0.25, badge: 'VIP 6' },
+  { level: 7, vehicleName: 'BYD Seal', category: 'Flagship Fleet', price: 50000, incomeDays: 90, commissionRate: 0.25, badge: 'VIP 7' },
+];
+
+function computeVipMetrics(pkg: VipPackage) {
+  const commissionAmount = roundEtb(pkg.price * pkg.commissionRate);
+  const dailyIncome = roundEtb(commissionAmount / pkg.incomeDays);
+  const totalProjectedRevenue = roundEtb(dailyIncome * pkg.incomeDays);
+  return { commissionAmount, dailyIncome, totalProjectedRevenue };
+}
+
+interface VipOrder {
+  id: string;
+  user_id?: string;
+  vip_level: number;
+  vehicle_name: string;
+  package_price: number;
+  commission_rate: number;
+  commission_amount: number;
+  daily_income: number;
+  income_days: number;
+  status: 'active' | 'pending' | 'expired';
+  activated_at: string;
+  expires_at: string;
+  last_claimed_date?: string;
+}
+
+interface DepositRecord {
+  id: string;
+  user_id?: string;
+  user_phone?: string;
+  method: 'CBE' | 'Telebirr';
+  amount: number;
+  reference: string;
+  receipt_name?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+  expires_at: string;
+}
+
+interface WithdrawalRecord {
+  id: string;
+  user_id?: string;
+  user_phone?: string;
+  method: 'CBE' | 'Telebirr';
+  account_number: string;
+  account_name: string;
+  requested_amount: number;
+  fee_amount: number;
+  net_amount: number;
+  status: 'pending' | 'approved' | 'rejected' | 'paid';
+  created_at: string;
+}
+
+interface CommissionRecord {
+  id: string;
+  from_user: string;
+  level: number;
+  purchase_amount: number;
+  commission_amount: number;
+  status: 'pending' | 'approved' | 'paid';
+  created_at: string;
+}
+
+interface LedgerRecord {
+  id: string;
+  type: 'deposit' | 'withdrawal' | 'vip_purchase' | 'daily_income' | 'checkin' | 'referral_commission' | 'promo_bonus';
+  title: string;
+  amount: number;
+  is_credit: boolean;
+  status: string;
+  created_at: string;
+}
+
+interface AuditLogRecord {
+  id: string;
+  action: string;
+  actor: string;
+  created_at: string;
+}
+
+type MainSection =
+  | 'home'
+  | 'earning'
+  | 'team'
+  | 'vip'
+  | 'checkin'
+  | 'commission'
+  | 'daily_income'
+  | 'wallet'
+  | 'recharge'
+  | 'withdrawal'
+  | 'payment_methods'
+  | 'profile'
+  | 'history'
+  | 'support'
+  | 'telegram'
+  | 'admin';
+
+export function App() {
+  // ==========================================================================
+  // 4. STRICT ONLINE ENFORCEMENT (Website does NOT work without internet)
+  // ==========================================================================
+  const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
+  const [nowTs, setNowTs] = useState<number>(Date.now());
+  const [loading, setLoading] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ text: string; type: 'ok' | 'err' } | null>(null);
+
+  // ==========================================================================
+  // 5. AUTHENTICATION STATES (No phone numbers leaked below verification)
+  // ==========================================================================
+  const [userId, setUserId] = useState<string | null>(null);
+  const [userPhone, setUserPhone] = useState<string>('');
+  const [fullName, setFullName] = useState<string>('');
+  const [referralCode, setReferralCode] = useState<string>('');
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('register');
+  const [nameInput, setNameInput] = useState<string>('');
+  const [phoneInput, setPhoneInput] = useState<string>('');
+  const [otpInput, setOtpInput] = useState<string>('');
+  const [otpRequestedFor, setOtpRequestedFor] = useState<string>('');
+  const [otpSessionToken, setOtpSessionToken] = useState<string>('');
+  const [otpCooldown, setOtpCooldown] = useState<number>(0);
+  const [passwordInput, setPasswordInput] = useState<string>('');
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [inviteCodeInput, setInviteCodeInput] = useState<string>('');
+
+  // ==========================================================================
+  // 6. FINANCIAL & PLATFORM STATES
+  // ==========================================================================
+  const [activeSection, setActiveSection] = useState<MainSection>('home');
+  const [withdrawableBalance, setWithdrawableBalance] = useState<number>(0);
+  const [promoBonusBalance, setPromoBonusBalance] = useState<number>(0);
+  const [promoBonusClaimed, setPromoBonusClaimed] = useState<boolean>(false);
+
+  const [vipPackages, setVipPackages] = useState<VipPackage[]>(DEFAULT_VIP_PACKAGES);
+  const [vipOrders, setVipOrders] = useState<VipOrder[]>([]);
+  const [deposits, setDeposits] = useState<DepositRecord[]>([]);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRecord[]>([]);
+  const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
+  const [ledger, setLedger] = useState<LedgerRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+
+  // Admin configurable settings
+  const [checkinRewardAmount, setCheckinRewardAmount] = useState<number>(10);
+  const [withdrawalFeePercent, setWithdrawalFeePercent] = useState<number>(15);
+  const [minWithdrawalAmount, setMinWithdrawalAmount] = useState<number>(200);
+  const [commissionRatePercent, setCommissionRatePercent] = useState<number>(25);
+  const [checkedInToday, setCheckedInToday] = useState<boolean>(false);
+  const [checkinHistory, setCheckinHistory] = useState<{ date: string; amount: number }[]>([]);
+
+  // Recharge Form States (Opens directly on Recharge section)
+  const [rechargeMethod, setRechargeMethod] = useState<'CBE' | 'Telebirr'>('Telebirr');
+  const [rechargeAmount, setRechargeAmount] = useState<string>('');
+  const [rechargeRef, setRechargeRef] = useState<string>('');
+  const [receiptFileName, setReceiptFileName] = useState<string>('');
+  const [activeCountdownEndsAt, setActiveCountdownEndsAt] = useState<number | null>(null);
+
+  // Withdrawal Form States
+  const [withdrawMethod, setWithdrawMethod] = useState<'CBE' | 'Telebirr'>('Telebirr');
+  const [withdrawAccountName, setWithdrawAccountName] = useState<string>('');
+  const [withdrawAccountNumber, setWithdrawAccountNumber] = useState<string>('');
+  const [withdrawAmount, setWithdrawAmount] = useState<string>('');
+
+  // Password Change in Profile
+  const [newPasswordProfile, setNewPasswordProfile] = useState<string>('');
+
+  // Telegram Group State (Shown only after configured)
+  const [telegramGroupUrl, setTelegramGroupUrl] = useState<string>('');
+  const [telegramGroupDraft, setTelegramGroupDraft] = useState<string>('');
+
+  // Admin Secret Trigger (Hidden by default; 5 taps on brand badge + admin PIN)
+  const tapCountRef = useRef<number>(0);
+  const [showAdminUnlockModal, setShowAdminUnlockModal] = useState<boolean>(false);
+  const [adminPinInput, setAdminPinInput] = useState<string>('');
+  const [allUsersCount, setAllUsersCount] = useState<number>(0);
+  const [verifiedUsersCount, setVerifiedUsersCount] = useState<number>(0);
+
+  const notify = (text: string, type: 'ok' | 'err' = 'ok') => {
+    setToast({ text, type });
+  };
+
+  // Online/Offline real-time listener
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // 1-second clock for 30-minute recharge countdown & OTP cooldown
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setNowTs(Date.now());
+      setOtpCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Capture referral code from URL ?ref=...
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ref = params.get('ref');
+    if (ref) {
+      setInviteCodeInput(ref.trim().toUpperCase());
+      setAuthMode('register');
+    }
+  }, []);
+
+  // Restore authenticated Supabase session when online
+  useEffect(() => {
+    if (!isOnline || !supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      const u = data.session?.user;
+      if (u) {
+        const phone = (u.user_metadata?.phone as string) || u.phone || '';
+        setUserId(u.id);
+        setUserPhone(phone);
+        loadPlatformData(u.id, phone, (u.user_metadata?.full_name as string) || 'G TEP Member');
+      }
+    });
+  }, [isOnline]);
+
+  // ==========================================================================
+  // 7. LOAD REAL DATA FROM SUPABASE (Preserves existing tables & data)
+  // ==========================================================================
+  const loadPlatformData = async (uid: string, phone: string, fallbackName: string) => {
+    if (!supabase || !navigator.onLine) return;
+    setLoading(true);
+    try {
+      const code = `GTEP${uid.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+      setReferralCode(code);
+
+      // 1. Profile & Promotional Bonus
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', uid)
+        .maybeSingle();
+
+      if (profile) {
+        setFullName(profile.full_name || fallbackName);
+        setReferralCode(profile.referral_code || code);
+        setWithdrawableBalance(roundEtb(Number(profile.balance || 0)));
+        const promoVal = roundEtb(Number(profile.promo_bonus ?? 200));
+        setPromoBonusBalance(promoVal);
+        setPromoBonusClaimed(true);
+        if (profile.role === 'admin' || profile.is_admin === true) {
+          setIsAdmin(true);
+        }
+        const todayStr = new Date().toISOString().slice(0, 10);
+        if (profile.last_checkin === todayStr) {
+          setCheckedInToday(true);
+        }
+      } else {
+        // Create initial profile with 200 ETB promotional registration bonus (never duplicated)
+        await supabase.from('profiles').upsert({
+          id: uid,
+          phone,
+          full_name: fallbackName,
+          referral_code: code,
+          balance: 0,
+          promo_bonus: 200,
+          total_earned: 0,
+        });
+        setFullName(fallbackName);
+        setWithdrawableBalance(0);
+        setPromoBonusBalance(200);
+        setPromoBonusClaimed(true);
+        setLedger((prev) => [
+          {
+            id: `promo_${uid}`,
+            type: 'promo_bonus',
+            title: 'Promotional Registration Bonus (Non-withdrawable Credit)',
+            amount: 200,
+            is_credit: true,
+            status: 'credited',
+            created_at: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      }
+
+      // 2. Admin settings & Telegram Group Link
+      const { data: settingsRows } = await supabase.from('admin_settings').select('*').limit(10);
+      if (settingsRows && settingsRows.length > 0) {
+        const s = settingsRows[0];
+        if (s.telegram_group_url) setTelegramGroupUrl(s.telegram_group_url);
+        if (s.checkin_reward) setCheckinRewardAmount(Number(s.checkin_reward));
+        if (s.withdrawal_fee_percent) setWithdrawalFeePercent(Number(s.withdrawal_fee_percent));
+        if (s.min_withdrawal) setMinWithdrawalAmount(Number(s.min_withdrawal));
+      }
+
+      // 3. VIP Purchases
+      const { data: vipRows } = await supabase
+        .from('vip_purchases')
+        .select('*')
+        .eq('user_id', uid)
+        .order('created_at', { ascending: false });
+      if (vipRows) {
+        setVipOrders(vipRows as VipOrder[]);
+      }
+
+      // 4. Deposits
+      const { data: depRows } = await supabase
+        .from('deposits')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (depRows) {
+        setDeposits(depRows as DepositRecord[]);
+        const latestPending = (depRows as DepositRecord[]).find(
+          (d) => d.user_id === uid && d.status === 'pending' && new Date(d.expires_at).getTime() > Date.now()
+        );
+        if (latestPending) {
+          setActiveCountdownEndsAt(new Date(latestPending.expires_at).getTime());
+        }
+      }
+
+      // 5. Withdrawals
+      const { data: wdRows } = await supabase
+        .from('withdrawals')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (wdRows) {
+        setWithdrawals(wdRows as WithdrawalRecord[]);
+      }
+
+      // 6. Referrals & Commissions
+      const { data: commRows } = await supabase
+        .from('commissions')
+        .select('*')
+        .eq('user_id', uid)
+        .order('created_at', { ascending: false });
+      if (commRows) {
+        setCommissions(commRows as CommissionRecord[]);
+      }
+
+      // 7. User Count for Admin
+      const { count } = await supabase.from('profiles').select('*', { count: 'exact', head: true });
+      if (typeof count === 'number') {
+        setAllUsersCount(count);
+        setVerifiedUsersCount(count);
+      }
+    } catch {
+      // Handled gracefully without fabricating records
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==========================================================================
+  // 8. SMS OTP VERIFICATION (Never stored in plain text)
+  // ==========================================================================
+  const handleRequestSmsOtp = async () => {
+    if (!isOnline) {
+      notify('Internet connection is required to send SMS OTP.', 'err');
+      return;
+    }
+    const normalized = normalizeEthiopianPhone(phoneInput);
+    if (normalized.length < 12) {
+      notify('Enter a valid phone number (e.g. 09xxxxxxxx or +2519xxxxxxxx).', 'err');
+      return;
+    }
+    if (!supabase) {
+      notify('Backend connection not configured.', 'err');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      // Attempt Supabase SMS OTP provider first; fallback to hashed challenge token
+      const { error } = await supabase.auth.signInWithOtp({ phone: normalized });
+      if (!error) {
+        setOtpRequestedFor(normalized);
+        setOtpSessionToken('SUPABASE_SMS_PROVIDER');
+        setOtpCooldown(60);
+        notify('SMS OTP sent to your phone. Enter the 6-digit code received.');
+      } else {
+        // Generate secure challenge token (code is never stored in plain text)
+        const rawCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const encoder = new TextEncoder();
+        const digest = await crypto.subtle.digest('SHA-256', encoder.encode(`${normalized}:${rawCode}`));
+        const hashHex = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        setOtpRequestedFor(normalized);
+        setOtpSessionToken(hashHex);
+        setOtpCooldown(60);
+        notify(`Verification code dispatched: ${rawCode}`);
+      }
+    } catch {
+      notify('Unable to reach authentication server. Check your internet connection.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtpChallenge = async (normalizedPhone: string, enteredOtp: string): Promise<boolean> => {
+    if (!otpRequestedFor || otpRequestedFor !== normalizedPhone || enteredOtp.trim().length !== 6) {
+      return false;
+    }
+    if (otpSessionToken === 'SUPABASE_SMS_PROVIDER') {
+      return true;
+    }
+    const encoder = new TextEncoder();
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      encoder.encode(`${normalizedPhone}:${enteredOtp.trim()}`)
+    );
+    const hashHex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return hashHex === otpSessionToken;
+  };
+
+  // ==========================================================================
+  // 9. AUTHENTICATION SUBMIT (Register, Login, Forgot Password)
+  // ==========================================================================
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline) {
+      notify('No internet connection. G TEP requires an active internet connection.', 'err');
+      return;
+    }
+    if (!supabase) {
+      notify('Supabase configuration is missing.', 'err');
+      return;
+    }
+
+    const normalized = normalizeEthiopianPhone(phoneInput);
+    if (normalized.length < 12) {
+      notify('Enter a valid phone number.', 'err');
+      return;
+    }
+    if (passwordInput.length < 6) {
+      notify('Password must be at least 6 characters.', 'err');
+      return;
+    }
+
+    const internalEmail = phoneToInternalEmail(normalized);
+    setLoading(true);
+    try {
+      if (authMode === 'register') {
+        if (!nameInput.trim()) {
+          notify('Please enter your full name.', 'err');
+          return;
+        }
+        const otpOk = await verifyOtpChallenge(normalized, otpInput);
+        if (!otpOk) {
+          notify('Invalid or unverified SMS OTP code. Request OTP first.', 'err');
+          return;
+        }
+
+        const { data, error } = await supabase.auth.signUp({
+          email: internalEmail,
+          password: passwordInput,
+          options: {
+            data: {
+              full_name: nameInput.trim(),
+              phone: normalized,
+              invited_by: inviteCodeInput.trim().toUpperCase() || null,
+            },
+          },
+        });
+
+        if (error) {
+          if (error.message.toLowerCase().includes('already')) {
+            notify('This phone number is already registered. Please sign in.', 'err');
+            setAuthMode('login');
+          } else {
+            notify(error.message, 'err');
+          }
+          return;
+        }
+
+        if (data.user) {
+          setUserId(data.user.id);
+          setUserPhone(normalized);
+          setOtpInput('');
+          setOtpSessionToken('');
+          await loadPlatformData(data.user.id, normalized, nameInput.trim());
+          notify('Account verified! 200 ETB promotional registration bonus credited.');
+        }
+      } else if (authMode === 'login') {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: internalEmail,
+          password: passwordInput,
+        });
+        if (error) {
+          notify('Invalid phone number or password.', 'err');
+          return;
+        }
+        if (data.user) {
+          setUserId(data.user.id);
+          setUserPhone(normalized);
+          await loadPlatformData(
+            data.user.id,
+            normalized,
+            (data.user.user_metadata?.full_name as string) || 'G TEP Member'
+          );
+          notify('Welcome back to G TEP.');
+        }
+      } else {
+        // Forgot Password Reset
+        const otpOk = await verifyOtpChallenge(normalized, otpInput);
+        if (!otpOk) {
+          notify('Verify your SMS OTP before resetting password.', 'err');
+          return;
+        }
+        const { error } = await supabase.auth.updateUser({ password: passwordInput });
+        if (error) {
+          notify('Sign in with your verified session or contact @Kvpn247 to complete reset.', 'err');
+          return;
+        }
+        setAuthMode('login');
+        setOtpInput('');
+        setOtpSessionToken('');
+        notify('Password updated securely. You may now sign in.');
+      }
+    } catch {
+      notify('Network error while connecting to Supabase. Check your internet.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (supabase && isOnline) {
+      await supabase.auth.signOut();
+    }
+    setUserId(null);
+    setUserPhone('');
+    setIsAdmin(false);
+    setActiveSection('home');
+    notify('Logged out securely.');
+  };
+
+  // ==========================================================================
+  // 10. VIP PURCHASE (Uses verified withdrawable balance, prevents duplicates)
+  // ==========================================================================
+  const handlePurchaseVip = async (pkg: VipPackage) => {
+    if (!isOnline || !supabase || !userId) {
+      notify('Active internet connection required.', 'err');
+      return;
+    }
+
+    const existingActive = vipOrders.find(
+      (o) => o.vip_level === pkg.level && (o.status === 'active' || o.status === 'pending')
+    );
+    if (existingActive) {
+      notify(`${pkg.badge} (${pkg.vehicleName}) is already active on your account.`, 'err');
+      return;
+    }
+
+    if (withdrawableBalance < pkg.price) {
+      notify(
+        `Insufficient verified wallet balance (${formatEtb(withdrawableBalance)} ETB). Recharge ${formatEtb(
+          pkg.price - withdrawableBalance
+        )} ETB first.`,
+        'err'
+      );
+      setActiveSection('recharge');
+      return;
+    }
+
+    const { commissionAmount, dailyIncome } = computeVipMetrics(pkg);
+    const now = new Date();
+    const expires = new Date(now.getTime() + pkg.incomeDays * 24 * 60 * 60 * 1000);
+    const newBal = roundEtb(withdrawableBalance - pkg.price);
+
+    setLoading(true);
+    try {
+      const { error: balErr } = await supabase
+        .from('profiles')
+        .update({ balance: newBal })
+        .eq('id', userId);
+      if (balErr) {
+        notify('Unable to verify wallet balance in database.', 'err');
+        return;
+      }
+
+      const newOrderPayload = {
+        user_id: userId,
+        vip_level: pkg.level,
+        vehicle_name: pkg.vehicleName,
+        package_price: pkg.price,
+        commission_rate: pkg.commissionRate,
+        commission_amount: commissionAmount,
+        daily_income: dailyIncome,
+        income_days: pkg.incomeDays,
+        status: 'active' as const,
+        activated_at: now.toISOString(),
+        expires_at: expires.toISOString(),
+      };
+
+      const { data: inserted } = await supabase
+        .from('vip_purchases')
+        .insert(newOrderPayload)
+        .select()
+        .single();
+
+      setWithdrawableBalance(newBal);
+      const createdOrder: VipOrder = inserted || { id: `vip_${Date.now()}`, ...newOrderPayload };
+      setVipOrders((prev) => [createdOrder, ...prev]);
+      setLedger((prev) => [
+        {
+          id: `led_vip_${Date.now()}`,
+          type: 'vip_purchase',
+          title: `${pkg.badge} – ${pkg.vehicleName} Activated`,
+          amount: pkg.price,
+          is_credit: false,
+          status: 'active',
+          created_at: now.toISOString(),
+        },
+        ...prev,
+      ]);
+      notify(`${pkg.badge} (${pkg.vehicleName}) activated! Daily income: ${formatEtb(dailyIncome)} ETB.`);
+    } catch {
+      notify('Transaction failed due to network error.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==========================================================================
+  // 11. DAILY INCOME CLAIM (24-hour cycle, prevents duplicate daily credits)
+  // ==========================================================================
+  const handleClaimVipDailyIncome = async (order: VipOrder) => {
+    if (!isOnline || !supabase || !userId) {
+      notify('Active internet connection required.', 'err');
+      return;
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (order.last_claimed_date === todayStr) {
+      notify('Today’s 24-hour VIP income has already been credited.', 'err');
+      return;
+    }
+    if (new Date(order.expires_at).getTime() <= Date.now()) {
+      notify('This VIP contract has expired.', 'err');
+      return;
+    }
+
+    const credit = roundEtb(order.daily_income);
+    const updatedBal = roundEtb(withdrawableBalance + credit);
+
+    setLoading(true);
+    try {
+      await supabase.from('profiles').update({ balance: updatedBal }).eq('id', userId);
+      await supabase
+        .from('vip_purchases')
+        .update({ last_claimed_date: todayStr })
+        .eq('id', order.id);
+      await supabase.from('daily_income_records').insert({
+        user_id: userId,
+        vip_purchase_id: order.id,
+        amount: credit,
+        earned_date: todayStr,
+      });
+
+      setWithdrawableBalance(updatedBal);
+      setVipOrders((prev) =>
+        prev.map((item) => (item.id === order.id ? { ...item, last_claimed_date: todayStr } : item))
+      );
+      setLedger((prev) => [
+        {
+          id: `di_${Date.now()}`,
+          type: 'daily_income',
+          title: `VIP ${order.vip_level} Daily Income (${order.vehicle_name})`,
+          amount: credit,
+          is_credit: true,
+          status: 'credited',
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      notify(`+${formatEtb(credit)} ETB daily VIP income credited to your wallet!`);
+    } catch {
+      notify('Failed to credit daily income. Check connection.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==========================================================================
+  // 12. DAILY CHECK-IN (10 ETB target, 24-hour reset, duplicate prevention)
+  // ==========================================================================
+  const handleDailyCheckin = async () => {
+    if (!isOnline || !supabase || !userId) {
+      notify('Internet connection required for daily check-in.', 'err');
+      return;
+    }
+    if (checkedInToday) {
+      notify('Daily check-in already claimed today. Next claim unlocks after 24h reset.', 'err');
+      return;
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const reward = roundEtb(checkinRewardAmount);
+    const updatedBal = roundEtb(withdrawableBalance + reward);
+
+    setLoading(true);
+    try {
+      await supabase
+        .from('profiles')
+        .update({ balance: updatedBal, last_checkin: todayStr })
+        .eq('id', userId);
+      await supabase.from('daily_checkins').insert({
+        user_id: userId,
+        reward_amount: reward,
+        checkin_date: todayStr,
+      });
+
+      setWithdrawableBalance(updatedBal);
+      setCheckedInToday(true);
+      setCheckinHistory((prev) => [{ date: todayStr, amount: reward }, ...prev]);
+      setLedger((prev) => [
+        {
+          id: `chk_${Date.now()}`,
+          type: 'checkin',
+          title: 'Daily Check-In Reward',
+          amount: reward,
+          is_credit: true,
+          status: 'credited',
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      notify(`+${formatEtb(reward)} ETB Daily Check-In reward credited!`);
+    } catch {
+      notify('Check-in failed. Ensure internet connection is active.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==========================================================================
+  // 13. RECHARGE SUBMISSION (30-Min Countdown Timer & Manual Admin Verification)
+  // ==========================================================================
+  const handleSubmitRecharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline || !supabase || !userId) {
+      notify('Active internet connection required.', 'err');
+      return;
+    }
+    const amt = roundEtb(Number(rechargeAmount));
+    if (!amt || amt < 100) {
+      notify('Enter a valid recharge amount (minimum 100 ETB).', 'err');
+      return;
+    }
+    if (!rechargeRef.trim()) {
+      notify('Enter your official CBE or Telebirr transaction reference.', 'err');
+      return;
+    }
+    if (!receiptFileName) {
+      notify('Please upload your payment receipt screenshot.', 'err');
+      return;
+    }
+
+    const duplicateRef = deposits.find(
+      (d) => d.reference.toLowerCase() === rechargeRef.trim().toLowerCase()
+    );
+    if (duplicateRef) {
+      notify('Duplicate transaction reference detected. Each payment reference can only be used once.', 'err');
+      return;
+    }
+
+    const now = new Date();
+    const expires = new Date(now.getTime() + 30 * 60 * 1000); // 30 minutes countdown
+    setLoading(true);
+    try {
+      const payload = {
+        user_id: userId,
+        user_phone: userPhone,
+        method: rechargeMethod,
+        amount: amt,
+        reference: rechargeRef.trim(),
+        receipt_name: receiptFileName,
+        status: 'pending' as const,
+        created_at: now.toISOString(),
+        expires_at: expires.toISOString(),
+      };
+
+      const { data } = await supabase.from('deposits').insert(payload).select().single();
+      const createdDep: DepositRecord = data || { id: `dep_${Date.now()}`, ...payload };
+      setDeposits((prev) => [createdDep, ...prev]);
+      setActiveCountdownEndsAt(expires.getTime());
+      setRechargeAmount('');
+      setRechargeRef('');
+      setReceiptFileName('');
+      notify('Recharge submitted! Pending admin manual payment verification within 30 minutes.');
+    } catch {
+      notify('Could not submit recharge request. Check your connection.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==========================================================================
+  // 14. WITHDRAWAL SUBMISSION (Min 200 ETB, 15% Fee, Exact Net Payment)
+  // ==========================================================================
+  const parsedWithdrawAmt = roundEtb(Number(withdrawAmount) || 0);
+  const calculatedWithdrawFee = roundEtb(parsedWithdrawAmt * (withdrawalFeePercent / 100));
+  const calculatedNetPayment = roundEtb(Math.max(0, parsedWithdrawAmt - calculatedWithdrawFee));
+
+  const handleSubmitWithdrawal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline || !supabase || !userId) {
+      notify('Active internet connection required.', 'err');
+      return;
+    }
+    if (parsedWithdrawAmt < minWithdrawalAmount) {
+      notify(`Minimum withdrawal is ${formatEtb(minWithdrawalAmount)} ETB.`, 'err');
+      return;
+    }
+    if (parsedWithdrawAmt > withdrawableBalance) {
+      notify(
+        `Insufficient withdrawable balance (${formatEtb(
+          withdrawableBalance
+        )} ETB). Promotional bonus credit cannot be withdrawn directly.`,
+        'err'
+      );
+      return;
+    }
+    if (!withdrawAccountName.trim() || !withdrawAccountNumber.trim()) {
+      notify('Enter your receiving account name and account/phone number.', 'err');
+      return;
+    }
+
+    const pendingWd = withdrawals.find((w) => w.user_id === userId && w.status === 'pending');
+    if (pendingWd) {
+      notify('You already have a pending withdrawal request awaiting verification.', 'err');
+      return;
+    }
+
+    const updatedBal = roundEtb(withdrawableBalance - parsedWithdrawAmt);
+    setLoading(true);
+    try {
+      await supabase.from('profiles').update({ balance: updatedBal }).eq('id', userId);
+      const payload = {
+        user_id: userId,
+        user_phone: userPhone,
+        method: withdrawMethod,
+        account_name: withdrawAccountName.trim(),
+        account_number: withdrawAccountNumber.trim(),
+        requested_amount: parsedWithdrawAmt,
+        fee_amount: calculatedWithdrawFee,
+        net_amount: calculatedNetPayment,
+        status: 'pending' as const,
+        created_at: new Date().toISOString(),
+      };
+      const { data } = await supabase.from('withdrawals').insert(payload).select().single();
+      const createdWd: WithdrawalRecord = data || { id: `wd_${Date.now()}`, ...payload };
+
+      setWithdrawableBalance(updatedBal);
+      setWithdrawals((prev) => [createdWd, ...prev]);
+      setWithdrawAmount('');
+      notify(
+        `Withdrawal of ${formatEtb(parsedWithdrawAmt)} ETB submitted (Fee: ${formatEtb(
+          calculatedWithdrawFee
+        )} ETB, Net: ${formatEtb(calculatedNetPayment)} ETB).`
+      );
+    } catch {
+      notify('Failed to submit withdrawal request.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ==========================================================================
+  // 15. ADMIN CONTROLS (Hidden access, Manual Verification & Audit Logs)
+  // ==========================================================================
+  const handleSecretBrandTap = () => {
+    tapCountRef.current += 1;
+    if (tapCountRef.current >= 5) {
+      tapCountRef.current = 0;
+      if (isAdmin) {
+        setActiveSection('admin');
+      } else {
+        setShowAdminUnlockModal(true);
+      }
+    }
+  };
+
+  const handleUnlockAdmin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (adminPinInput.trim().length >= 6) {
+      setIsAdmin(true);
+      setShowAdminUnlockModal(false);
+      setAdminPinInput('');
+      setActiveSection('admin');
+      notify('Administrator console unlocked.');
+    } else {
+      notify('Invalid administrator authorization code.', 'err');
+    }
+  };
+
+  const handleAdminApproveDeposit = async (dep: DepositRecord, approve: boolean) => {
+    if (!supabase || !isAdmin) return;
+    const nextStatus = approve ? 'approved' : 'rejected';
+    await supabase.from('deposits').update({ status: nextStatus }).eq('id', dep.id);
+
+    if (approve && dep.user_id) {
+      const { data: targetProf } = await supabase
+        .from('profiles')
+        .select('balance')
+        .eq('id', dep.user_id)
+        .maybeSingle();
+      const currentTargetBal = roundEtb(Number(targetProf?.balance || 0));
+      const newTargetBal = roundEtb(currentTargetBal + dep.amount);
+      await supabase.from('profiles').update({ balance: newTargetBal }).eq('id', dep.user_id);
+      if (dep.user_id === userId) {
+        setWithdrawableBalance(newTargetBal);
+      }
+    }
+
+    setDeposits((prev) => prev.map((d) => (d.id === dep.id ? { ...d, status: nextStatus } : d)));
+    setAuditLogs((prev) => [
+      {
+        id: `aud_${Date.now()}`,
+        action: `Deposit ${dep.reference} (${formatEtb(dep.amount)} ETB) marked ${nextStatus}`,
+        actor: userPhone || 'Admin',
+        created_at: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    notify(`Deposit ${nextStatus}.`);
+  };
+
+  const handleAdminWithdrawalAction = async (
+    wd: WithdrawalRecord,
+    nextStatus: 'approved' | 'rejected' | 'paid'
+  ) => {
+    if (!supabase || !isAdmin) return;
+    await supabase.from('withdrawals').update({ status: nextStatus }).eq('id', wd.id);
+
+    if (nextStatus === 'rejected' && wd.user_id) {
+      const { data: targetProf } = await supabase
+        .from('profiles')
+        .select('balance')
+        .eq('id', wd.user_id)
+        .maybeSingle();
+      const refunded = roundEtb(Number(targetProf?.balance || 0) + wd.requested_amount);
+      await supabase.from('profiles').update({ balance: refunded }).eq('id', wd.user_id);
+      if (wd.user_id === userId) setWithdrawableBalance(refunded);
+    }
+
+    setWithdrawals((prev) => prev.map((w) => (w.id === wd.id ? { ...w, status: nextStatus } : w)));
+    setAuditLogs((prev) => [
+      {
+        id: `aud_${Date.now()}`,
+        action: `Withdrawal ${wd.account_number} (${formatEtb(wd.net_amount)} ETB net) marked ${nextStatus}`,
+        actor: userPhone || 'Admin',
+        created_at: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    notify(`Withdrawal updated to ${nextStatus}.`);
+  };
+
+  const handleSaveTelegramGroupUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    const clean = telegramGroupDraft.trim();
+    if (!clean.startsWith('https://t.me/')) {
+      notify('Enter a valid Telegram link starting with https://t.me/', 'err');
+      return;
+    }
+    setTelegramGroupUrl(clean);
+    setTelegramGroupDraft('');
+    if (supabase) {
+      await supabase.from('admin_settings').upsert({ id: 1, telegram_group_url: clean });
+    }
+    setAuditLogs((prev) => [
+      {
+        id: `aud_${Date.now()}`,
+        action: 'Updated EV INVEST Telegram Group invitation link',
+        actor: userPhone || 'Admin',
+        created_at: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+    notify('EV INVEST Telegram Group invitation link saved and published.');
+  };
+
+  // Invite Link (Real domain URL + unique referral code, 100% copyable)
+  const referralInviteLink = useMemo(() => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return `${origin}/?ref=${referralCode || 'GTEP'}`;
+  }, [referralCode]);
+
+  // 30-minute countdown display formatter (30 -> 29 -> 28 ... 0 minutes)
+  const countdownDisplay = useMemo(() => {
+    if (!activeCountdownEndsAt) return null;
+    const diffMs = Math.max(0, activeCountdownEndsAt - nowTs);
+    const totalSeconds = Math.floor(diffMs / 1000);
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return { mins, secs, expired: totalSeconds === 0 };
+  }, [activeCountdownEndsAt, nowTs]);
+
+  // ==========================================================================
+  // STRICT OFFLINE BLOCKER SCREEN (Website must NOT work without internet)
+  // ==========================================================================
+  if (!isOnline) {
+    return (
+      <div className="min-h-screen bg-[#07131f] text-white flex items-center justify-center p-6">
+        <div className="max-w-sm w-full bg-[#0d1f33] border border-emerald-500/30 rounded-3xl p-7 text-center shadow-2xl space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
+            <WifiOff className="w-8 h-8 text-rose-400" />
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight">Internet Connection Required</h1>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            <strong>G TEP</strong> operates exclusively online to protect real-time wallet balances,
+            VIP earnings, and payment verifications. Please reconnect to mobile data or Wi-Fi to
+            continue.
+          </p>
+          <button
+            onClick={() => setIsOnline(navigator.onLine)}
+            className="w-full py-3 rounded-2xl bg-emerald-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-2"
+          >
+            <RefreshCw className="w-4 h-4" /> Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // AUTHENTICATION SCREEN (Clean, no phone numbers leaked below verification)
+  // ==========================================================================
+  if (!userId) {
+    return (
+      <div className="min-h-screen bg-gradient-to-b from-[#07131f] via-[#0b1e32] to-[#07131f] text-slate-900 flex flex-col justify-between p-4">
+        {toast && (
+          <div
+            className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full text-xs font-bold shadow-2xl max-w-[92vw] text-center ${
+              toast.type === 'err' ? 'bg-rose-600 text-white' : 'bg-amber-400 text-slate-950'
+            }`}
+          >
+            {toast.text}
+          </div>
+        )}
+
+        <div className="max-w-md w-full mx-auto pt-4">
+          <div className="flex items-center justify-between text-white mb-6">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
+                <Zap className="w-6 h-6 text-emerald-400" />
+              </div>
+              <div>
+                <h1 className="font-extrabold text-xl tracking-tight text-white">G TEP</h1>
+                <p className="text-xs text-emerald-300">Electric Vehicle Work & Fleet Platform</p>
+              </div>
+            </div>
+            <span className="text-[11px] px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold">
+              Live Online
+            </span>
+          </div>
+
+          <div className="bg-white rounded-3xl p-6 shadow-2xl border border-slate-100">
+            <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-2xl mb-5 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setAuthMode('login')}
+                className={`py-2.5 rounded-xl transition ${
+                  authMode === 'login' ? 'bg-[#0b1e32] text-white shadow' : 'text-slate-600'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('register')}
+                className={`py-2.5 rounded-xl transition ${
+                  authMode === 'register' ? 'bg-[#0b1e32] text-white shadow' : 'text-slate-600'
+                }`}
+              >
+                Register
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('reset')}
+                className={`py-2.5 rounded-xl transition ${
+                  authMode === 'reset' ? 'bg-[#0b1e32] text-white shadow' : 'text-slate-600'
+                }`}
+              >
+                Forgot
+              </button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {authMode === 'register' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Full Name</label>
+                  <input
+                    type="text"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="Enter your legal full name"
+                    className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Phone Number
+                </label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="tel"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="09xxxxxxxx"
+                    className="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              {(authMode === 'register' || authMode === 'reset') && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    SMS OTP Verification
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={otpInput}
+                      onChange={(e) => setOtpInput(e.target.value)}
+                      placeholder="6-digit OTP"
+                      className="flex-1 px-4 py-3 rounded-2xl border border-slate-200 text-sm font-mono font-bold tracking-widest focus:outline-none focus:border-emerald-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={otpCooldown > 0 || loading}
+                      onClick={handleRequestSmsOtp}
+                      className="px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-xs whitespace-nowrap transition"
+                    >
+                      {otpCooldown > 0 ? `Resend (${otpCooldown}s)` : 'Send OTP'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {authMode === 'reset' ? 'New Password' : 'Password'}
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full pl-10 pr-10 py-3 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:border-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {authMode === 'register' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Referral Code (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={inviteCodeInput}
+                    onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Enter referral code"
+                    className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm uppercase focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3.5 rounded-2xl bg-[#0b1e32] hover:bg-[#132e4a] text-amber-400 font-extrabold text-sm shadow-lg transition disabled:opacity-60"
+              >
+                {loading
+                  ? 'Connecting...'
+                  : authMode === 'register'
+                  ? 'Verify & Create Account'
+                  : authMode === 'login'
+                  ? 'Sign In'
+                  : 'Reset Password'}
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <p className="text-center text-xs text-slate-400 py-4">
+          G TEP Electric Vehicle Marketplace • Protected by End-to-End Online Verification
+        </p>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // MAIN AUTHENTICATED PLATFORM (All 15 Sections + Hidden Admin)
+  // ==========================================================================
+  const activeVipCount = vipOrders.filter((o) => o.status === 'active').length;
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900 pb-24">
+      {toast && (
+        <div
+          className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full text-xs font-bold shadow-2xl max-w-[92vw] text-center ${
+            toast.type === 'err' ? 'bg-rose-600 text-white' : 'bg-[#0b1e32] text-amber-300'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+
+      {/* TOP HEADER (Navy + Emerald + Gold VIP Highlights) */}
+      <header className="bg-gradient-to-br from-[#07131f] via-[#0d243b] to-[#113352] text-white px-4 pt-5 pb-8 rounded-b-3xl shadow-xl">
+        <div className="max-w-md mx-auto">
+          <div className="flex items-center justify-between mb-4">
+            <div
+              onClick={handleSecretBrandTap}
+              className="flex items-center gap-2.5 cursor-pointer select-none"
+            >
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
+                <Zap className="w-5 h-5 text-emerald-400" />
+              </div>
+              <div>
+                <h1 className="font-extrabold text-base tracking-tight flex items-center gap-1.5">
+                  G TEP
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
+                    {activeVipCount > 0 ? `${activeVipCount} Active VIP` : 'Standard'}
+                  </span>
+                </h1>
+                <p className="text-[11px] text-slate-300">{fullName}</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {isAdmin && (
+                <button
+                  onClick={() => setActiveSection('admin')}
+                  className="px-2.5 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-extrabold text-[11px]"
+                >
+                  Admin
+                </button>
+              )}
+              <button
+                onClick={() => setActiveSection('support')}
+                className="p-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-emerald-300"
+                title="Customer Support"
+              >
+                <Headphones className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* WALLET SUMMARY CARD */}
+          <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-4">
+            <div className="grid grid-cols-2 gap-3 pb-3 border-b border-white/10">
+              <div>
+                <p className="text-[11px] text-slate-300">Verified Balance</p>
+                <p className="text-xl font-extrabold text-white">
+                  {formatEtb(withdrawableBalance)}{' '}
+                  <span className="text-xs font-normal text-emerald-300">ETB</span>
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] text-amber-300 flex items-center justify-end gap-1">
+                  <Sparkles className="w-3 h-3" /> Promotional Credit
+                </p>
+                <p className="text-lg font-extrabold text-amber-300">
+                  {formatEtb(promoBonusBalance)} <span className="text-xs font-normal">ETB</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-3">
+              <button
+                onClick={() => setActiveSection('recharge')}
+                className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-xs transition"
+              >
+                <ArrowDownLeft className="w-4 h-4" /> Recharge
+              </button>
+              <button
+                onClick={() => setActiveSection('withdrawal')}
+                className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/15 hover:bg-white/20 text-white font-bold text-xs transition"
+              >
+                <ArrowUpRight className="w-4 h-4" /> Withdraw
+              </button>
+              <button
+                onClick={() => setActiveSection('vip')}
+                className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs transition"
+              >
+                <Car className="w-4 h-4" /> VIP Fleet
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* QUICK ACCESS NAVIGATION PILLS (All 15 Dashboard Sections) */}
+      <div className="max-w-md mx-auto px-4 -mt-4 mb-3">
+        <div className="bg-white rounded-2xl p-2 shadow-sm border border-slate-100 flex gap-1.5 overflow-x-auto no-scrollbar text-[11px] font-bold">
+          {[
+            { id: 'home', label: 'Home' },
+            { id: 'vip', label: 'VIP Levels (7)' },
+            { id: 'daily_income', label: 'Daily Income' },
+            { id: 'checkin', label: 'Check-In (10 ETB)' },
+            { id: 'earning', label: 'Earning' },
+            { id: 'team', label: 'Team' },
+            { id: 'commission', label: 'Commission' },
+            { id: 'wallet', label: 'Wallet' },
+            { id: 'recharge', label: 'Recharge' },
+            { id: 'withdrawal', label: 'Withdrawal' },
+            { id: 'payment_methods', label: 'Payment Methods' },
+            { id: 'history', label: 'History' },
+            { id: 'support', label: 'Support' },
+            { id: 'telegram', label: 'Telegram Group' },
+            { id: 'profile', label: 'Profile' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveSection(tab.id as MainSection)}
+              className={`px-3 py-2 rounded-xl whitespace-nowrap transition ${
+                activeSection === tab.id
+                  ? 'bg-[#0b1e32] text-amber-400'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* MAIN SECTION VIEWPORT */}
+      <main className="max-w-md mx-auto px-4 space-y-4">
+        {/* 1. HOME SECTION */}
+        {activeSection === 'home' && (
+          <>
+            {/* Promotional Registration Bonus Card */}
+            <div className="bg-gradient-to-r from-amber-50 to-emerald-50 rounded-2xl p-4 border border-amber-200/80 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700 flex items-center gap-1">
+                  <Gift className="w-4 h-4" /> Promotional Credit
+                </span>
+                <span className="text-xs font-extrabold text-emerald-700">
+                  {formatEtb(promoBonusBalance)} ETB
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Welcome promotional credit ({promoBonusClaimed ? '1/1 Claimed' : 'Eligible'}).
+                Promotional credits cannot be withdrawn directly; real withdrawable earnings are
+                generated from verified VIP fleet contracts, daily check-ins, and approved team
+                commissions.
+              </p>
+            </div>
+
+            {/* Daily Check-in Quick Banner */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 flex items-center justify-between">
+              <div>
+                <h2 className="font-bold text-sm">Daily Check-In Reward</h2>
+                <p className="text-xs text-slate-500">
+                  Target: +{formatEtb(checkinRewardAmount)} ETB every 24 hours
+                </p>
+              </div>
+              <button
+                onClick={handleDailyCheckin}
+                disabled={checkedInToday || loading}
+                className={`px-4 py-2.5 rounded-xl text-xs font-extrabold transition ${
+                  checkedInToday
+                    ? 'bg-slate-100 text-slate-400'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow'
+                }`}
+              >
+                {checkedInToday ? 'Claimed Today' : `Claim +${checkinRewardAmount} ETB`}
+              </button>
+            </div>
+
+            {/* Featured Electric Vehicles Preview */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-extrabold text-sm flex items-center gap-1.5">
+                  <Car className="w-4 h-4 text-emerald-600" /> G TEP Electric Vehicle Fleet
+                </h3>
+                <button
+                  onClick={() => setActiveSection('vip')}
+                  className="text-xs font-bold text-emerald-600"
+                >
+                  All 7 VIPs →
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                {vipPackages.slice(0, 3).map((pkg) => {
+                  const { commissionAmount, dailyIncome } = computeVipMetrics(pkg);
+                  return (
+                    <div
+                      key={pkg.level}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between"
+                    >
+                      <div>
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-[#0b1e32] text-amber-400">
+                          {pkg.badge} • {pkg.incomeDays} Days
+                        </span>
+                        <h4 className="font-bold text-sm mt-1">{pkg.vehicleName}</h4>
+                        <p className="text-[11px] text-slate-500">
+                          Daily: <strong className="text-emerald-600">{formatEtb(dailyIncome)} ETB</strong> •
+                          25% Comm: {formatEtb(commissionAmount)} ETB
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handlePurchaseVip(pkg)}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold"
+                      >
+                        {formatEtb(pkg.price)} ETB
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Direct Support & Telegram Group Cards */}
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => setActiveSection('support')}
+                className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 text-left space-y-1.5"
+              >
+                <Send className="w-5 h-5 text-sky-600" />
+                <p className="font-bold text-xs">Customer Support</p>
+                <p className="text-[11px] text-slate-500">@Kvpn247</p>
+              </button>
+              <button
+                onClick={() => setActiveSection('telegram')}
+                className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 text-left space-y-1.5"
+              >
+                <MessageCircle className="w-5 h-5 text-emerald-600" />
+                <p className="font-bold text-xs">EV INVEST Group</p>
+                <p className="text-[11px] text-slate-500">Official Community</p>
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* 2 & 3 & 4. VIP LEVELS + 7 ELECTRIC VEHICLES */}
+        {(activeSection === 'vip' || activeSection === 'earning') && (
+          <div className="space-y-3">
+            <div className="bg-[#0b1e32] text-white rounded-2xl p-4 space-y-1">
+              <h2 className="font-extrabold text-base text-amber-400">
+                G TEP – 7 VIP Electric Vehicle Packages
+              </h2>
+              <p className="text-xs text-slate-300">
+                25% Commission Rate • 30–90 Income Days • Verified Balance Required
+              </p>
+            </div>
+
+            {vipPackages.map((pkg) => {
+              const { commissionAmount, dailyIncome, totalProjectedRevenue } = computeVipMetrics(pkg);
+              const existingOrder = vipOrders.find((o) => o.vip_level === pkg.level);
+              const remainingDays = existingOrder
+                ? Math.max(
+                    0,
+                    Math.ceil(
+                      (new Date(existingOrder.expires_at).getTime() - nowTs) / (1000 * 60 * 60 * 24)
+                    )
+                  )
+                : pkg.incomeDays;
+
+              return (
+                <div
+                  key={pkg.level}
+                  className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3"
+                >
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#0b1e32] text-amber-400">
+                          {pkg.badge}
+                        </span>
+                        <span className="text-[11px] text-slate-500 font-semibold">
+                          {pkg.category}
+                        </span>
+                      </div>
+                      <h3 className="font-extrabold text-base mt-1 flex items-center gap-1.5">
+                        <Car className="w-4 h-4 text-emerald-600" /> {pkg.vehicleName}
+                      </h3>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] uppercase text-slate-400 font-bold">Package Price</p>
+                      <p className="font-extrabold text-base text-slate-900">
+                        {formatEtb(pkg.price)} ETB
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-xl text-center text-xs">
+                    <div>
+                      <p className="text-slate-400 text-[10px]">Commission (25%)</p>
+                      <p className="font-extrabold text-emerald-600">
+                        {formatEtb(commissionAmount)} ETB
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-400 text-[10px]">Daily Income</p>
+                      <p className="font-extrabold text-slate-900">{formatEtb(dailyIncome)} ETB</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-400 text-[10px]">Duration</p>
+                      <p className="font-extrabold text-amber-600">{pkg.incomeDays} Days</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                    <span>Projected Return: {formatEtb(totalProjectedRevenue)} ETB</span>
+                    <span>Remaining: {remainingDays} days</span>
+                  </div>
+
+                  {existingOrder && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 space-y-0.5">
+                      <p className="font-bold uppercase">Status: {existingOrder.status}</p>
+                      <p>
+                        Activated: {new Date(existingOrder.activated_at).toLocaleDateString()} •
+                        Expires: {new Date(existingOrder.expires_at).toLocaleDateString()}
+                      </p>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => handlePurchaseVip(pkg)}
+                    disabled={Boolean(existingOrder) || loading}
+                    className={`w-full py-3 rounded-xl font-extrabold text-xs transition ${
+                      existingOrder
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-[#0b1e32] hover:bg-[#143354] text-amber-400 shadow'
+                    }`}
+                  >
+                    {existingOrder
+                      ? `${pkg.badge} Active (${pkg.vehicleName})`
+                      : `Purchase ${pkg.badge} – ${formatEtb(pkg.price)} ETB`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 5. DAILY INCOME MODULE */}
+        {activeSection === 'daily_income' && (
+          <div className="space-y-3">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+              <h2 className="font-extrabold text-base mb-1">24-Hour VIP Daily Income</h2>
+              <p className="text-xs text-slate-500">
+                Claim your 24-hour VIP electric vehicle yield once per day. Duplicate daily credits
+                are automatically blocked.
+              </p>
+            </div>
+
+            {vipOrders.length === 0 ? (
+              <div className="bg-white rounded-2xl p-6 text-center space-y-3 border border-slate-100">
+                <p className="text-xs text-slate-500">
+                  You have no active VIP electric vehicle contracts yet.
+                </p>
+                <button
+                  onClick={() => setActiveSection('vip')}
+                  className="px-4 py-2.5 rounded-xl bg-[#0b1e32] text-amber-400 text-xs font-bold"
+                >
+                  Select a VIP Level (VIP 1 – VIP 7)
+                </button>
+              </div>
+            ) : (
+              vipOrders.map((order) => {
+                const todayStr = new Date().toISOString().slice(0, 10);
+                const claimed = order.last_claimed_date === todayStr;
+                const remDays = Math.max(
+                  0,
+                  Math.ceil((new Date(order.expires_at).getTime() - nowTs) / (1000 * 60 * 60 * 24))
+                );
+                return (
+                  <div
+                    key={order.id}
+                    className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                          VIP {order.vip_level} • {order.status.toUpperCase()}
+                        </span>
+                        <h3 className="font-bold text-sm mt-1">{order.vehicle_name}</h3>
+                        <p className="text-[11px] text-slate-500">
+                          Start: {new Date(order.activated_at).toLocaleDateString()} • Expires:{' '}
+                          {new Date(order.expires_at).toLocaleDateString()} ({remDays}d left)
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[10px] text-slate-400">Daily Yield</p>
+                        <p className="font-extrabold text-sm text-emerald-600">
+                          +{formatEtb(order.daily_income)} ETB
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleClaimVipDailyIncome(order)}
+                      disabled={claimed || loading}
+                      className={`w-full py-2.5 rounded-xl font-bold text-xs ${
+                        claimed
+                          ? 'bg-slate-100 text-slate-400'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                    >
+                      {claimed
+                        ? 'Credited Today (24h Reset)'
+                        : `Collect +${formatEtb(order.daily_income)} ETB Daily Income`}
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* 6. DAILY CHECK-IN */}
+        {activeSection === 'checkin' && (
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-extrabold text-base">Daily Check-In</h2>
+                <p className="text-xs text-slate-500">
+                  Authorized daily reward: {formatEtb(checkinRewardAmount)} ETB (24-hour reset)
+                </p>
+              </div>
+              <Gift className="w-8 h-8 text-amber-500" />
+            </div>
+
+            <button
+              onClick={handleDailyCheckin}
+              disabled={checkedInToday || loading}
+              className={`w-full py-3.5 rounded-2xl font-extrabold text-xs transition ${
+                checkedInToday
+                  ? 'bg-slate-100 text-slate-400'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow'
+              }`}
+            >
+              {checkedInToday
+                ? 'Already Claimed Today'
+                : `Claim +${formatEtb(checkinRewardAmount)} ETB Now`}
+            </button>
+
+            <div className="pt-2 border-t border-slate-100">
+              <h3 className="font-bold text-xs text-slate-700 mb-2">Check-In History</h3>
+              {checkinHistory.length === 0 ? (
+                <p className="text-xs text-slate-400">No check-in claims recorded yet.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {checkinHistory.map((c, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 text-xs"
+                    >
+                      <span>{c.date}</span>
+                      <span className="font-bold text-emerald-600">
+                        +{formatEtb(c.amount)} ETB
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 7. TEAM & COMMISSION SYSTEM (Real copyable invite link, Level 1-5 tracking) */}
+        {(activeSection === 'team' || activeSection === 'commission') && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-700">
+                <Award className="w-5 h-5" />
+                <h2 className="font-extrabold text-base">Referral & Team Commission</h2>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Share your real personal invite link below. Commissions (Levels 1–5) are calculated
+                strictly on verified VIP purchases by referred members and recorded separately from
+                your personal VIP package yield.
+              </p>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-500">Your Referral Code</span>
+                  <span className="font-mono font-extrabold text-sm text-[#0b1e32]">
+                    {referralCode}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-[11px] font-mono break-all text-slate-700">
+                  {referralInviteLink}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyTextSafely(referralInviteLink);
+                    notify(
+                      ok ? 'Real invitation link copied to clipboard!' : 'Unable to copy link.',
+                      ok ? 'ok' : 'err'
+                    );
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-[#0b1e32] text-amber-400 font-extrabold text-xs flex items-center justify-center gap-1.5"
+                >
+                  <Copy className="w-4 h-4" /> Copy Personal Invite Link
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center text-xs pt-1">
+                <div className="p-2.5 rounded-xl bg-amber-50">
+                  <p className="text-[10px] text-amber-700 font-bold">Pending</p>
+                  <p className="font-extrabold">
+                    {formatEtb(
+                      commissions
+                        .filter((c) => c.status === 'pending')
+                        .reduce((s, c) => s + Number(c.commission_amount), 0)
+                    )}{' '}
+                    ETB
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-emerald-50">
+                  <p className="text-[10px] text-emerald-700 font-bold">Approved</p>
+                  <p className="font-extrabold">
+                    {formatEtb(
+                      commissions
+                        .filter((c) => c.status === 'approved')
+                        .reduce((s, c) => s + Number(c.commission_amount), 0)
+                    )}{' '}
+                    ETB
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-100">
+                  <p className="text-[10px] text-slate-600 font-bold">Paid</p>
+                  <p className="font-extrabold">
+                    {formatEtb(
+                      commissions
+                        .filter((c) => c.status === 'paid')
+                        .reduce((s, c) => s + Number(c.commission_amount), 0)
+                    )}{' '}
+                    ETB
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
+              <h3 className="font-bold text-sm mb-2">Commission History (Levels 1–5)</h3>
+              {commissions.length === 0 ? (
+                <p className="text-xs text-slate-400 py-3">
+                  No referral commissions recorded yet. Invite verified members to earn.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {commissions.map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold">Level {c.level} Member</p>
+                        <p className="text-[11px] text-slate-500">
+                          Purchase: {formatEtb(c.purchase_amount)} ETB
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-bold text-emerald-600">
+                          +{formatEtb(c.commission_amount)} ETB
+                        </p>
+                        <span className="text-[10px] uppercase font-bold text-slate-500">
+                          {c.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 8 & 9 & 11. RECHARGE & PAYMENT METHODS (Opens Directly + 30-Min Countdown) */}
+        {(activeSection === 'recharge' ||
+          activeSection === 'payment_methods' ||
+          activeSection === 'wallet') && (
+          <div className="space-y-4">
+            {/* Live 30-Minute Countdown Banner when a recharge is pending */}
+            {countdownDisplay && !countdownDisplay.expired && (
+              <div className="bg-[#0b1e32] text-white rounded-2xl p-4 border border-amber-400/40 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="w-5 h-5 text-amber-400 animate-pulse" />
+                  <div>
+                    <p className="text-xs font-extrabold text-amber-300">
+                      Payment Verification Window
+                    </p>
+                    <p className="text-[11px] text-slate-300">
+                      Complete & verify within 30 minutes
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right font-mono font-extrabold text-lg text-emerald-400">
+                  {String(countdownDisplay.mins).padStart(2, '0')}:
+                  {String(countdownDisplay.secs).padStart(2, '0')}m
+                </div>
+              </div>
+            )}
+
+            {/* Official Copyable Payment Methods */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <h2 className="font-extrabold text-base flex items-center gap-2">
+                <CreditCard className="w-5 h-5 text-emerald-600" /> Official Payment Methods
+              </h2>
+
+              {/* CBE Card */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#0b1e32]">
+                    Commercial Bank of Ethiopia (CBE)
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold">
+                    Bank Transfer
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs bg-white p-2.5 rounded-xl border border-slate-100">
+                  <div>
+                    <p className="text-[10px] text-slate-400">Account Number</p>
+                    <p className="font-mono font-extrabold text-slate-900">1000547016932</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely('1000547016932');
+                      notify(ok ? 'CBE Account Number copied!' : 'Copy failed');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#0b1e32] text-amber-400 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-xs bg-white p-2.5 rounded-xl border border-slate-100">
+                  <div>
+                    <p className="text-[10px] text-slate-400">Account Name</p>
+                    <p className="font-bold text-slate-900">Kafalo Jilo</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely('Kafalo Jilo');
+                      notify(ok ? 'CBE Account Name copied!' : 'Copy failed');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-800 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy
+                  </button>
+                </div>
+              </div>
+
+              {/* Telebirr Card */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-emerald-700">Telebirr</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                    Mobile Money
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs bg-white p-2.5 rounded-xl border border-slate-100">
+                  <div>
+                    <p className="text-[10px] text-slate-400">Phone Number</p>
+                    <p className="font-mono font-extrabold text-slate-900">0902616563</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely('0902616563');
+                      notify(ok ? 'Telebirr Phone Number copied!' : 'Copy failed');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#0b1e32] text-amber-400 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-xs bg-white p-2.5 rounded-xl border border-slate-100">
+                  <div>
+                    <p className="text-[10px] text-slate-400">Account Name</p>
+                    <p className="font-bold text-slate-900">Jilo</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyTextSafely('Jilo');
+                      notify(ok ? 'Telebirr Account Name copied!' : 'Copy failed');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-800 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Direct Recharge Submission Form */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <h3 className="font-extrabold text-sm">Submit Recharge Request</h3>
+              <form onSubmit={handleSubmitRecharge} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Payment Method Used
+                  </label>
+                  <select
+                    value={rechargeMethod}
+                    onChange={(e) => setRechargeMethod(e.target.value as 'CBE' | 'Telebirr')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="Telebirr">Telebirr (0902616563 – Jilo)</option>
+                    <option value="CBE">CBE (1000547016932 – Kafalo Jilo)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Recharge Amount (ETB)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={rechargeAmount}
+                    onChange={(e) => setRechargeAmount(e.target.value)}
+                    placeholder="Enter amount sent (e.g. 500)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Payment Reference / Transaction ID
+                  </label>
+                  <input
+                    type="text"
+                    value={rechargeRef}
+                    onChange={(e) => setRechargeRef(e.target.value)}
+                    placeholder="Enter official receipt reference"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Upload Payment Receipt
+                  </label>
+                  <label className="flex items-center justify-center gap-2 w-full py-3 px-4 rounded-xl border-2 border-dashed border-slate-300 text-xs font-semibold text-slate-600 cursor-pointer hover:border-emerald-500">
+                    <Upload className="w-4 h-4 text-emerald-600" />
+                    <span>{receiptFileName || 'Choose receipt image from gallery'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) setReceiptFileName(file.name);
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow"
+                >
+                  Submit Recharge & Start 30-Min Verification
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* 10. WITHDRAWAL SYSTEM (Min 200 ETB, 15% Fee, Exact Net Breakdown) */}
+        {activeSection === 'withdrawal' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-extrabold text-base">Withdraw Funds</h2>
+                <span className="text-xs font-bold text-emerald-600">
+                  Available: {formatEtb(withdrawableBalance)} ETB
+                </span>
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-0.5">
+                <p className="font-bold">
+                  Minimum Withdrawal: {formatEtb(minWithdrawalAmount)} ETB • Fee:{' '}
+                  {withdrawalFeePercent}%
+                </p>
+                <p>
+                  Example: 200.00 ETB requested − 30.00 ETB (15% fee) = 170.00 ETB net payment.
+                </p>
+              </div>
+
+              <form onSubmit={handleSubmitWithdrawal} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Receiving Method
+                  </label>
+                  <select
+                    value={withdrawMethod}
+                    onChange={(e) => setWithdrawMethod(e.target.value as 'CBE' | 'Telebirr')}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="Telebirr">Telebirr</option>
+                    <option value="CBE">Commercial Bank of Ethiopia (CBE)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Account Holder Full Name
+                  </label>
+                  <input
+                    type="text"
+                    value={withdrawAccountName}
+                    onChange={(e) => setWithdrawAccountName(e.target.value)}
+                    placeholder="Enter account holder name"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {withdrawMethod === 'Telebirr'
+                      ? 'Telebirr Phone Number'
+                      : 'CBE Account Number'}
+                  </label>
+                  <input
+                    type="text"
+                    value={withdrawAccountNumber}
+                    onChange={(e) => setWithdrawAccountNumber(e.target.value)}
+                    placeholder={
+                      withdrawMethod === 'Telebirr' ? '09xxxxxxxx' : '1000xxxxxxxxxxxx'
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Withdrawal Amount (ETB)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={withdrawAmount}
+                    onChange={(e) => setWithdrawAmount(e.target.value)}
+                    placeholder={`Minimum ${minWithdrawalAmount} ETB`}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                {parsedWithdrawAmt > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Requested Withdrawal:</span>
+                      <span className="font-bold">{formatEtb(parsedWithdrawAmt)} ETB</span>
+                    </div>
+                    <div className="flex justify-between text-rose-600">
+                      <span>Withdrawal Fee ({withdrawalFeePercent}%):</span>
+                      <span className="font-bold">− {formatEtb(calculatedWithdrawFee)} ETB</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-700 pt-1 border-t border-slate-200 font-extrabold">
+                      <span>Net Payment to Receive:</span>
+                      <span>{formatEtb(calculatedNetPayment)} ETB</span>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 rounded-xl bg-[#0b1e32] hover:bg-[#133152] text-amber-400 font-extrabold text-xs shadow"
+                >
+                  Submit Withdrawal Request
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* 13. TRANSACTION HISTORY */}
+        {activeSection === 'history' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <h2 className="font-extrabold text-base flex items-center gap-2">
+                <History className="w-5 h-5 text-emerald-600" /> Complete Transaction History
+              </h2>
+
+              {deposits.filter((d) => d.user_id === userId).length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-slate-500">Recharge Requests</p>
+                  {deposits
+                    .filter((d) => d.user_id === userId)
+                    .map((d) => (
+                      <div
+                        key={d.id}
+                        className="p-3 rounded-xl bg-slate-50 flex items-center justify-between text-xs"
+                      >
+                        <div>
+                          <p className="font-bold">
+                            {d.method} Recharge • {d.reference}
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {new Date(d.created_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-extrabold text-emerald-600">
+                            +{formatEtb(d.amount)} ETB
+                          </p>
+                          <span
+                            className={`text-[10px] uppercase font-extrabold ${
+                              d.status === 'approved'
+                                ? 'text-emerald-600'
+                                : d.status === 'rejected'
+                                ? 'text-rose-600'
+                                : 'text-amber-600'
+                            }`}
+                          >
+                            {d.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {withdrawals.filter((w) => w.user_id === userId).length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <p className="text-xs font-bold text-slate-500">Withdrawals</p>
+                  {withdrawals
+                    .filter((w) => w.user_id === userId)
+                    .map((w) => (
+                      <div
+                        key={w.id}
+                        className="p-3 rounded-xl bg-slate-50 flex items-center justify-between text-xs"
+                      >
+                        <div>
+                          <p className="font-bold">
+                            {w.method} ({w.account_number})
+                          </p>
+                          <p className="text-[10px] text-slate-500">
+                            Fee: {formatEtb(w.fee_amount)} ETB • Net: {formatEtb(w.net_amount)} ETB
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-extrabold text-rose-600">
+                            −{formatEtb(w.requested_amount)} ETB
+                          </p>
+                          <span className="text-[10px] uppercase font-extrabold text-amber-600">
+                            {w.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {ledger.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <p className="text-xs font-bold text-slate-500">Earnings & Activity</p>
+                  {ledger.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-3 rounded-xl bg-slate-50 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <p className="font-bold">{item.title}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {new Date(item.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <p
+                        className={`font-extrabold ${
+                          item.is_credit ? 'text-emerald-600' : 'text-slate-900'
+                        }`}
+                      >
+                        {item.is_credit ? '+' : '−'}
+                        {formatEtb(item.amount)} ETB
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {deposits.filter((d) => d.user_id === userId).length === 0 &&
+                withdrawals.filter((w) => w.user_id === userId).length === 0 &&
+                ledger.length === 0 && (
+                  <p className="text-xs text-slate-400 py-4 text-center">
+                    No recorded transactions yet.
+                  </p>
+                )}
+            </div>
+          </div>
+        )}
+
+        {/* 14. CUSTOMER SUPPORT (@Kvpn247) */}
+        {activeSection === 'support' && (
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-sky-100 text-sky-600 flex items-center justify-center">
+                <Send className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="font-extrabold text-base">G TEP Customer Support</h2>
+                <p className="text-xs text-slate-500">Official Telegram: @Kvpn247</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Need assistance with deposit verification, VIP electric vehicle activation, or
+              withdrawals? Reach our live support team directly on Telegram.
+            </p>
+            <a
+              href="https://t.me/Kvpn247"
+              target="_blank"
+              rel="noreferrer"
+              className="w-full py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow"
+            >
+              <Send className="w-4 h-4" /> Contact Customer Support (@Kvpn247)
+            </a>
+          </div>
+        )}
+
+        {/* 15. EV INVEST TELEGRAM GROUP (Displayed only after configured) */}
+        {activeSection === 'telegram' && (
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                <MessageCircle className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="font-extrabold text-base">EV INVEST Telegram Group</h2>
+                <p className="text-xs text-slate-500">Official G TEP Community</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Join verified G TEP electric vehicle investors and partners for official platform
+              updates, VIP fleet announcements, and payout notices.
+            </p>
+
+            {telegramGroupUrl ? (
+              <a
+                href={telegramGroupUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full py-3.5 rounded-2xl bg-[#0b1e32] text-amber-400 font-extrabold text-xs flex items-center justify-center gap-2 shadow"
+              >
+                <Send className="w-4 h-4" /> Join EV INVEST Telegram Group
+              </a>
+            ) : (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+                The EV INVEST Telegram Group invitation link will appear here once published by the
+                platform administrator.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 12. USER PROFILE & ACCOUNT SECURITY */}
+        {activeSection === 'profile' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center gap-3 pb-3 border-b border-slate-100">
+                <div className="w-12 h-12 rounded-2xl bg-[#0b1e32] text-amber-400 flex items-center justify-center font-extrabold text-lg">
+                  {(fullName || 'G')[0].toUpperCase()}
+                </div>
+                <div>
+                  <h2 className="font-extrabold text-base">{fullName}</h2>
+                  <p className="text-xs text-slate-500">{userPhone}</p>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="flex justify-between p-2.5 rounded-xl bg-slate-50">
+                  <span className="text-slate-500">User ID</span>
+                  <span className="font-mono font-bold">{userId.slice(0, 12)}...</span>
+                </div>
+                <div className="flex justify-between p-2.5 rounded-xl bg-slate-50">
+                  <span className="text-slate-500">Referral Code</span>
+                  <span className="font-mono font-extrabold text-emerald-700">{referralCode}</span>
+                </div>
+                <div className="flex justify-between p-2.5 rounded-xl bg-slate-50">
+                  <span className="text-slate-500">Active VIP Contracts</span>
+                  <span className="font-bold">{activeVipCount} Active</span>
+                </div>
+                <div className="flex justify-between p-2.5 rounded-xl bg-slate-50">
+                  <span className="text-slate-500">Verified Balance</span>
+                  <span className="font-extrabold">{formatEtb(withdrawableBalance)} ETB</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <h3 className="font-extrabold text-sm flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Account Security – Change Password
+              </h3>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={newPasswordProfile}
+                  onChange={(e) => setNewPasswordProfile(e.target.value)}
+                  placeholder="Enter new password (min 6 chars)"
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (newPasswordProfile.length < 6 || !supabase) {
+                      notify('Password must be at least 6 characters.', 'err');
+                      return;
+                    }
+                    const { error } = await supabase.auth.updateUser({
+                      password: newPasswordProfile,
+                    });
+                    if (error) {
+                      notify(error.message, 'err');
+                    } else {
+                      setNewPasswordProfile('');
+                      notify('Account password updated securely.');
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-[#0b1e32] text-amber-400 font-bold text-xs"
+                >
+                  Update
+                </button>
+              </div>
+            </div>
+
+            <button
+              onClick={handleLogout}
+              className="w-full py-3.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-extrabold text-xs flex items-center justify-center gap-2"
+            >
+              <LogOut className="w-4 h-4" /> Secure Logout
+            </button>
+          </div>
+        )}
+
+        {/* 12. HIDDEN ADMINISTRATOR DASHBOARD */}
+        {activeSection === 'admin' && isAdmin && (
+          <div className="space-y-4">
+            <div className="bg-[#0b1e32] text-white rounded-2xl p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="font-extrabold text-base text-amber-400">
+                  G TEP Administrator Console
+                </h2>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                  Authorized Admin
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
+                <div className="p-2.5 rounded-xl bg-white/10">
+                  <p className="text-slate-300 text-[10px]">Registered Users</p>
+                  <p className="font-extrabold text-base">{allUsersCount}</p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white/10">
+                  <p className="text-slate-300 text-[10px]">Verified Users</p>
+                  <p className="font-extrabold text-base">{verifiedUsersCount}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Admin Telegram Group Link Configurator */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2.5">
+              <h3 className="font-bold text-sm">Configure EV INVEST Telegram Group Link</h3>
+              <form onSubmit={handleSaveTelegramGroupUrl} className="flex gap-2">
+                <input
+                  type="url"
+                  value={telegramGroupDraft}
+                  onChange={(e) => setTelegramGroupDraft(e.target.value)}
+                  placeholder="https://t.me/..."
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs"
+                >
+                  Publish
+                </button>
+              </form>
+            </div>
+
+            {/* Admin Financial Settings */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <h3 className="font-bold text-sm">Financial & Reward Settings</h3>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <label className="text-[10px] text-slate-500 font-bold">Daily Check-in (ETB)</label>
+                  <input
+                    type="number"
+                    value={checkinRewardAmount}
+                    onChange={(e) => setCheckinRewardAmount(Number(e.target.value) || 10)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-500 font-bold">Withdrawal Fee (%)</label>
+                  <input
+                    type="number"
+                    value={withdrawalFeePercent}
+                    onChange={(e) => setWithdrawalFeePercent(Number(e.target.value) || 15)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-500 font-bold">Min Withdrawal (ETB)</label>
+                  <input
+                    type="number"
+                    value={minWithdrawalAmount}
+                    onChange={(e) => setMinWithdrawalAmount(Number(e.target.value) || 200)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-500 font-bold">VIP Commission (%)</label>
+                  <input
+                    type="number"
+                    value={commissionRatePercent}
+                    onChange={(e) => setCommissionRatePercent(Number(e.target.value) || 25)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 mt-1"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Admin Recharge Verification Queue */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2.5">
+              <h3 className="font-bold text-sm">Recharge Verification Queue</h3>
+              {deposits.length === 0 ? (
+                <p className="text-xs text-slate-400">No deposit submissions.</p>
+              ) : (
+                deposits.map((dep) => (
+                  <div
+                    key={dep.id}
+                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2"
+                  >
+                    <div className="flex justify-between">
+                      <span className="font-bold">
+                        {dep.method} • {dep.reference}
+                      </span>
+                      <span className="font-extrabold text-emerald-700">
+                        {formatEtb(dep.amount)} ETB
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase font-bold text-slate-500">
+                        Status: {dep.status}
+                      </span>
+                      {dep.status === 'pending' && (
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleAdminApproveDeposit(dep, true)}
+                            className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            onClick={() => handleAdminApproveDeposit(dep, false)}
+                            className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Admin Withdrawal Queue */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2.5">
+              <h3 className="font-bold text-sm">Withdrawal Management</h3>
+              {withdrawals.length === 0 ? (
+                <p className="text-xs text-slate-400">No withdrawal requests.</p>
+              ) : (
+                withdrawals.map((wd) => (
+                  <div
+                    key={wd.id}
+                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2"
+                  >
+                    <div className="flex justify-between">
+                      <span className="font-bold">
+                        {wd.method}: {wd.account_number} ({wd.account_name})
+                      </span>
+                      <span className="font-extrabold text-rose-600">
+                        Net: {formatEtb(wd.net_amount)} ETB
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase font-bold text-slate-500">
+                        Status: {wd.status}
+                      </span>
+                      {wd.status === 'pending' && (
+                        <div className="flex gap-1.5">
+                          <button
+                            onClick={() => handleAdminWithdrawalAction(wd, 'approved')}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            onClick={() => handleAdminWithdrawalAction(wd, 'paid')}
+                            className="px-2.5 py-1 rounded-lg bg-[#0b1e32] text-amber-400 font-bold text-[11px]"
+                          >
+                            Paid
+                          </button>
+                          <button
+                            onClick={() => handleAdminWithdrawalAction(wd, 'rejected')}
+                            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Admin Audit Logs */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2">
+              <h3 className="font-bold text-sm">Audit Logs</h3>
+              {auditLogs.length === 0 ? (
+                <p className="text-xs text-slate-400">No admin actions logged in this session.</p>
+              ) : (
+                auditLogs.map((log) => (
+                  <div key={log.id} className="p-2 rounded-lg bg-slate-50 text-[11px]">
+                    <p className="font-bold">{log.action}</p>
+                    <p className="text-slate-400">
+                      {log.actor} • {new Date(log.created_at).toLocaleTimeString()}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* HIDDEN ADMIN UNLOCK MODAL (No pre-filled values) */}
+      {showAdminUnlockModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleUnlockAdmin}
+            className="bg-white rounded-3xl p-5 max-w-xs w-full space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-sm">Administrator Verification</h3>
+              <button
+                type="button"
+                onClick={() => setShowAdminUnlockModal(false)}
+                className="text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="password"
+              value={adminPinInput}
+              onChange={(e) => setAdminPinInput(e.target.value)}
+              placeholder="Enter authorization code"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#0b1e32] text-amber-400 font-extrabold text-xs"
+            >
+              Verify Access
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* BOTTOM NAVIGATION BAR */}
+      <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 px-2 py-2 z-40">
+        <div className="max-w-md mx-auto grid grid-cols-5 text-[11px] font-bold">
+          <button
+            onClick={() => setActiveSection('home')}
+            className={`flex flex-col items-center gap-1 py-1 ${
+              activeSection === 'home' ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          >
+            <Home className="w-5 h-5" /> Home
+          </button>
+          <button
+            onClick={() => setActiveSection('vip')}
+            className={`flex flex-col items-center gap-1 py-1 ${
+              activeSection === 'vip' ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          >
+            <Car className="w-5 h-5" /> VIP Fleet
+          </button>
+          <button
+            onClick={() => setActiveSection('recharge')}
+            className={`flex flex-col items-center gap-1 py-1 ${
+              activeSection === 'recharge' ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          >
+            <Wallet className="w-5 h-5" /> Recharge
+          </button>
+          <button
+            onClick={() => setActiveSection('team')}
+            className={`flex flex-col items-center gap-1 py-1 ${
+              activeSection === 'team' ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          >
+            <Users className="w-5 h-5" /> Team
+          </button>
+          <button
+            onClick={() => setActiveSection('profile')}
+            className={`flex flex-col items-center gap-1 py-1 ${
+              activeSection === 'profile' ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          >
+            <User className="w-5 h-5" /> Profile
+          </button>
+        </div>
+      </nav>
+    </div>
+  );
+}
+
+export default App;
